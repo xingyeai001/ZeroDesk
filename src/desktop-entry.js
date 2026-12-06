@@ -1,5 +1,7 @@
-// 桌面入口：主入口快捷方式、"每分区一个桌面图标"的老模式、启动自愈与迁移。
+// 桌面入口：主入口快捷方式、启动自愈与迁移。
 // 这里是全项目最常碰用户桌面文件的代码，改动前先读函数注释里的来龙去脉。
+//
+// "每分区一个桌面图标"的老模式已冻结：这里不再给分区建图标，只在启动时把残留收走。
 
 const { app, shell } = require('electron');
 const path = require('path');
@@ -10,138 +12,42 @@ const icon = require('./icon');
 const util = require('./util');
 
 /* ---------------- 补建失败过的快捷方式 ---------------- */
-// 只处理"从未创建成功"的分区；用户自己删掉的桌面快捷方式不会被偷偷加回来
 /**
- * 启动自愈：不仅要补"没有的"，还要修"过期了的"。
+ * 启动自愈：保证桌面上那个唯一入口在、且指向当前这份程序。
  *
- * 打包后 process.execPath 会从 electron.exe 变成 app.exe，
- * 桌面存量 .lnk 的 target 全指向旧路径，双击直接失效。早期版本这里
- * `if (g.lnkPath) return` 一跳而过，等于把自愈路堵死，只能让用户手动删图标重来。
- * 现在逐个校验 target 与 --group，不一致就整条重写。
+ * 打包后 process.execPath 会从 electron.exe 变成 app.exe，桌面存量 .lnk 的 target
+ * 会指向旧路径，双击直接失效。所以每次启动都要校验 target 和图标，过期就就地重写。
  *
  * 但"重写"要克制，见 needTargetFix()：另一份**活着的**安装建的 lnk 不抢，
  * 否则 portable 版和安装版会互相把桌面图标改来改去，每次启动都全量重写一遍。
+ *
+ * 顺带清理老模式的残留：带 --group 的分区图标一律收走（进回收站，可撤销）。
+ * 现在只有单入口，从旧备份恢复回来的分区图标也不该在桌面上赖着。
  */
 function repairShortcuts() {
   const cfg = store.get();
   const desktop = app.getPath('desktop');
-  const me = path.normalize(process.execPath).toLowerCase();
-  // 桌面只扫一遍，按 --group 指纹分组。一个分区的入口"应该只有一个"，
-  // 但历史上可能出现多个（见下面第 3 步），这里统一收敛。
   const lnkIndex = scanDesktopLnkIndex(desktop);
-  let changed = false;
 
-  // 单主入口模式：桌面上就不该有分区图标。切换前遗留的、从旧备份恢复回来的，
-  // 一律收进回收站；然后保证唯一那个主入口在、且指向当前这份程序。
-  if (entryMode() === 'single') {
-    const leftovers = [];
-    lnkIndex.forEach((list, gid) => {
-      const known = cfg.groups.some((g) => g.id === gid);
-      list.forEach((p) => { if (known || shortcuts.isOurs(p)) leftovers.push(p); });
-    });
-    if (leftovers.length) convergeLnks(leftovers).catch(() => {});
-    cfg.groups.forEach((g) => {
-      if (!g.lnkPath) return;
-      if (!fs.existsSync(g.lnkPath) || !util.samePath(path.dirname(g.lnkPath), desktop)) {
-        g.lnkPath = '';
-        g.lnkError = '';
-        changed = true;
-      }
-    });
-    if (changed) store.save();
-    ensureMainLnk();
-    return;
-  }
-
-  ensureMainLnk();   // 多入口模式下主入口也在（它是"本程序"自己的图标）
-
-  cfg.groups.forEach((g) => {
-    const candidates = lnkIndex.get(g.id) || [];
-    let alive = g.lnkPath && fs.existsSync(g.lnkPath);
-    let cur = alive ? shortcuts.read(g.lnkPath) : null;
-
-    // 1) 按记录的路径找不到：可能是用户在资源管理器里手动改了名。
-    //    先在桌面按 --group 指纹认领，别急着重建成第二个图标（"工作" + "工作 - 副本"）。
-    if (!alive || !cur) {
-      const pick = pickBestLnk(candidates, g, desktop);
-      if (pick) {
-        g.lnkPath = pick;
-        g.lnkError = '';
-        alive = true;
-        cur = shortcuts.read(pick);
-        changed = true;
-        console.log('[repair] 认领桌面入口:', path.basename(pick), '→', g.name,
-          candidates.length > 1 ? `（桌面共有 ${candidates.length} 个同分区入口）` : '');
-      }
-    }
-
-    // 2) 认领也找不到：桌面上确实没有这个分区的入口了。
-    //    这里必须区分两种"没有"：
-    //      a. 从来没建成过（lnkPath 为空，比如首次创建就被同名文件挡住）→ 补建
-    //      b. 建成功过，现在被删/被挪走 → **尊重这个操作，不重建**。
-    //    以前一律补建，于是用户把桌面上多余的图标删掉，下次打开启动器它又回来了，
-    //    感受就是"删不掉"。想恢复入口走右键菜单的「重新创建桌面快捷方式」。
-    //    注意：target 过期（换版本）不属于"没有"，仍由第 4 步修复。
-    if (!alive) {
-      if (g.lnkPath) {
-        if (g.lnkError !== '桌面快捷方式已被删除') {
-          g.lnkError = '桌面快捷方式已被删除';
-          changed = true;
-          console.log('[repair] 桌面入口已被删除，不自动重建:', g.name);
-        }
-        return;
-      }
-      try {
-        const r = shortcuts.write(shortcuts.lnkPathFor(desktop, g.name), {
-          groupId: g.id, groupName: g.name, iconPath: g.iconPath
-        });
-        g.lnkPath = r.path;
-        g.lnkError = '';
-        changed = true;
-      } catch (e) {
-        g.lnkError = e.message;
-        changed = true;
-      }
-      return;
-    }
-
-    // 文件在，但读不出内容（损坏）：只报告，不猜、不覆盖
-    if (!cur) {
-      if (g.lnkError !== '桌面快捷方式读不出来') {
-        g.lnkError = '桌面快捷方式读不出来';
-        changed = true;
-      }
-      return;
-    }
-
-    // 3) 记录那条还在，但桌面上还躺着同一分区的其它入口。
-    //    这就是"改个名又冒出一个图标、旧的删了下次启动又回来"的来源：
-    //    旧文件本来就没人引用，而自愈逻辑一认领，它又活过来了。
-    //    保留当前这条，其余进回收站（可撤销），保证一个分区一个图标。
-    const extras = candidates.filter((p) => !util.samePath(p, g.lnkPath));
-    if (extras.length) {
-      console.log('[repair] 发现重复入口', extras.length, '个，保留', path.basename(g.lnkPath),
-        '清理：', extras.map((p) => path.basename(p)).join(', '));
-      convergeLnks(extras).catch(() => {});
-    }
-
-    // 4) 在，但 target / 参数过期：重写
-    const targetFix = needTargetFix(cur.target, me);
-    const argsBad = !shortcuts.groupArgRe(g.id).test(cur.args || '');
-    console.log('[repair]', g.name, '| targetFix =', targetFix, '| argsBad =', argsBad, '| 现 target =', cur.target);
-    if (!targetFix && !argsBad) return;
-
-    try {
-      shortcuts.write(g.lnkPath, { groupId: g.id, groupName: g.name, iconPath: g.iconPath });
-      console.log('[repair] 修正过期快捷方式:', g.name, targetFix ? '(target)' : '', argsBad ? '(args)' : '');
-      g.lnkError = '';
-    } catch (e) {
-      g.lnkError = e.message;
-    }
-    changed = true;
+  const leftovers = [];
+  lnkIndex.forEach((list, gid) => {
+    const known = cfg.groups.some((g) => g.id === gid);
+    list.forEach((p) => { if (known || shortcuts.isOurs(p)) leftovers.push(p); });
   });
+  if (leftovers.length) convergeLnks(leftovers).catch(() => {});
 
+  let changed = false;
+  cfg.groups.forEach((g) => {
+    if (!g.lnkPath) return;
+    if (!fs.existsSync(g.lnkPath) || !util.samePath(path.dirname(g.lnkPath), desktop)) {
+      g.lnkPath = '';
+      g.lnkError = '';
+      changed = true;
+    }
+  });
   if (changed) store.save();
+
+  ensureMainLnk();
 }
 
 /**
@@ -163,19 +69,6 @@ function scanDesktopLnkIndex(desktop) {
     idx.get(m[1]).push(full);
   }
   return idx;
-}
-
-/**
- * 同一分区在桌面有多个入口时，该留哪一个？
- * 顺序：与分区名同名的那条 > 配置里记着的那条 > 第一个。
- * 用户手动改名过的场景下，"与分区名同名"就是他自己认可的那个。
- */
-function pickBestLnk(candidates, g, desktop) {
-  if (!candidates || !candidates.length) return '';
-  const want = path.basename(shortcuts.lnkPathFor(desktop, g.name)).toLowerCase();
-  return candidates.find((p) => path.basename(p).toLowerCase() === want)
-    || (g.lnkPath ? candidates.find((p) => util.samePath(p, g.lnkPath)) : '')
-    || candidates[0];
 }
 
 /** 把多余的分区入口送进回收站（可撤销，绝不永久删除） */
@@ -200,13 +93,12 @@ async function convergeLnks(paths) {
   return n;
 }
 
-/* ---------------- 桌面入口：单主入口 / 每区一个图标 ----------------
+/* ---------------- 桌面入口：单主入口（唯一模式） ----------------
  *
- * single（默认）：桌面上只有本程序一个图标。双击它 → 窗口打开 → 顶部标签栏就是全部分区。
- *                 "0 图标桌面"的语义就靠这个：桌面不再被一堆分区 .lnk 占满。
- * multi        ：每个分区一个桌面图标（老行为），多入口派。
+ * 桌面上只有本程序一个图标。双击它 → 窗口打开 → 顶部标签栏就是全部分区。
+ * "0 图标桌面"的语义就靠这个：桌面不再被一堆分区 .lnk 占满。
  *
- * 两种模式共用同一个主入口图标；区别只在于"要不要额外撒分区图标"。
+ * 早期版本还有一种"每分区一个桌面图标"的老模式，已经冻结（见 migrateLegacyMulti）。
  */
 const MAIN_LNK_NAME = 'Zero Desk';
 
@@ -215,10 +107,6 @@ const MAIN_LNK_NAME = 'Zero Desk';
  * （旧的进回收站，可撤销），否则 findMainLnk 会认回旧名，桌面永远停在旧名字上。
  */
 const LEGACY_MAIN_NAMES = ['桌面分区启动器'];
-
-function entryMode() {
-  return store.get().entryMode === 'multi' ? 'multi' : 'single';
-}
 
 function mainLnkTargetPath() {
   return path.join(app.getPath('desktop'), `${MAIN_LNK_NAME}.lnk`);
@@ -405,7 +293,7 @@ async function trashAllGroupLnks(reason) {
     }
   }
 
-  // 记录同步清空：以后若切回多入口模式，repair 会按"从没建过"重新补出来。
+  // 记录同步清空：分区图标的记录没有意义了，只保留确实还在桌面上的那条。
   // 只在文件真的没了（或者压根不在这个桌面上）时清；删失败的保留记录，下次启动接着收拾。
   let changed = false;
   cfg.groups.forEach((g) => {
@@ -419,35 +307,18 @@ async function trashAllGroupLnks(reason) {
   return n;
 }
 
-/** 切回多入口模式：给每个分区把桌面图标补回来 */
-function ensureGroupLnks() {
+/**
+ * 老模式的收尾：配置还停在"每分区一个桌面图标"的，启动时把桌面图标收走、切到单入口。
+ * 只做一次（切完 entryMode 就是 single 了）。返回收走的图标数，供界面说明用。
+ */
+async function migrateLegacyMulti() {
   const cfg = store.get();
-  const desktop = app.getPath('desktop');
-  let n = 0;
-  cfg.groups.forEach((g) => {
-    const existing = pickBestLnk(shortcuts.findAllByGroup(desktop, g.id), g, desktop);
-    if (existing) { g.lnkPath = existing; g.lnkError = ''; return; }
-    try {
-      const r = shortcuts.write(shortcuts.lnkPathFor(desktop, g.name), {
-        groupId: g.id, groupName: g.name, iconPath: g.iconPath
-      });
-      g.lnkPath = r.path;
-      g.lnkError = '';
-      n++;
-    } catch (e) { g.lnkError = e.message; }
-  });
+  if (cfg.entryMode !== 'multi') return 0;
+  cfg.entryMode = 'single';
   store.save();
+  const n = await trashAllGroupLnks('老模式已冻结');
+  ensureMainLnk();
   return n;
-}
-
-/** 老配置升级到单主入口：桌面那堆分区图标只收一次 */
-async function migrateEntryMode() {
-  const cfg = store.get();
-  if (cfg.entryMigrated) return 0;
-  cfg.entryMigrated = true;
-  store.save();
-  if (entryMode() !== 'single') return 0;
-  return trashAllGroupLnks('升级为单主入口');
 }
 
 /** 展环境变量：lnk 的 target 可能是 %SystemRoot%\... 或者别的 %VAR% */
@@ -481,19 +352,16 @@ function needTargetFix(curTarget, meLower) {
 module.exports = {
   repairShortcuts,
   scanDesktopLnkIndex,
-  pickBestLnk,
   convergeLnks,
   MAIN_LNK_NAME,
   LEGACY_MAIN_NAMES,
-  entryMode,
   mainLnkTargetPath,
   launcherIconPath,
   findMainLnk,
   ensureMainLnk,
   migrateMainLnkName,
   trashAllGroupLnks,
-  ensureGroupLnks,
-  migrateEntryMode,
+  migrateLegacyMulti,
   expandEnvPath,
   needTargetFix,
 };

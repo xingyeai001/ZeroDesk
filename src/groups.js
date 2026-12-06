@@ -1,15 +1,14 @@
 // 分区的增删改、换图标。
+//
+// "每分区一个桌面图标"的老模式已冻结：这里不再写、改、删任何分区快捷方式，
+// 分区只活在窗口的标签栏里。桌面上残留的老图标由 desktop-entry.migrateLegacyMulti 收拾。
 
-const { app, dialog } = require('electron');
-const path = require('path');
-const fs = require('fs');
+const { dialog } = require('electron');
 const store = require('./store');
 const shortcuts = require('./shortcuts');
 const icon = require('./icon');
 const adopt = require('./adopt');
 const rt = require('./state');
-const util = require('./util');
-const desktopEntry = require('./desktop-entry');
 const trayMod = require('./tray');
 const ser = require('./serialize');
 
@@ -40,79 +39,11 @@ function createGroup(name, iconSrc) {
     return { ok: false, msg: '图标处理失败：' + e.message };
   }
 
-  // 单主入口模式：桌面不新增任何图标，分区只出现在窗口的标签栏里
-  if (desktopEntry.entryMode() === 'multi') {
-    try {
-      const r = shortcuts.write(shortcuts.lnkPathFor(app.getPath('desktop'), g.name), {
-        groupId: g.id, groupName: g.name, iconPath: g.iconPath
-      });
-      g.lnkPath = r.path;
-    } catch (e) {
-      // 桌面已有同名快捷方式（别人的），不覆盖。刚写出来的图标文件也就没人引用了，顺手清掉。
-      if (g.iconPath && iconSrc) {
-        try { fs.unlinkSync(g.iconPath); } catch (e2) { /* ignore */ }
-        rt.fileDataCache.delete(g.iconPath);
-      }
-      return { ok: false, msg: e.message };
-    }
-  }
-
+  // 桌面不新增任何图标，分区只出现在窗口的标签栏里
   cfg.groups.push(g);
   store.save();
   rt.pendingGroupId = g.id;
   trayMod.refreshTrayMenu();
-  return { ok: true, state: ser.serializeState() };
-}
-
-/**
- * 桌面入口的真身到底在哪。
- *
- * 配置里的 `lnkPath` 只是一份缓存，用户随时可能在资源管理器里改名、搬走、删掉；
- * 一旦它和真实文件名对不上，任何"存在就改、不存在就建"的逻辑都会做出错误决定：
- * 桌面凭空多一个图标，旧的那个再没人引用 —— 用户看到的就是
- * "改个名又冒出一个，把原来那个删了，下次打开它又回来了"。
- * 所以以 `--group` 指纹在桌面上找出来的文件为准。
- */
-function locateGroupLnk(g) {
-  const desktop = app.getPath('desktop');
-  const candidates = shortcuts.findAllByGroup(desktop, g.id);
-  const pick = desktopEntry.pickBestLnk(candidates, g, desktop);
-  return { desktop, candidates, pick };
-}
-
-/**
- * 用户明确要求"再给我建一个桌面入口"。
- * 与 repairShortcuts 的自动补建区分开：自动补建只在"从来没建成过"时做，
- * 这里则是用户在界面上主动点的，可以放心重写。
- */
-function restoreGroupLnk(id) {
-  if (desktopEntry.entryMode() === 'single') {
-    return { ok: false, msg: '现在是单一主入口模式，桌面只保留一个图标；需要分区图标请先在设置里切换模式' };
-  }
-  const g = store.get().groups.find((x) => x.id === id);
-  if (!g) return { ok: false, msg: '分区不存在' };
-
-  const desktop = app.getPath('desktop');
-  try {
-    const existing = desktopEntry.pickBestLnk(shortcuts.findAllByGroup(desktop, g.id), g, desktop);
-    if (existing) {
-      g.lnkPath = existing;
-    } else {
-      const r = shortcuts.write(shortcuts.lnkPathFor(desktop, g.name), {
-        groupId: g.id, groupName: g.name, iconPath: g.iconPath
-      });
-      g.lnkPath = r.path;
-    }
-  } catch (e) {
-    g.lnkError = e.message;
-    store.save();
-    return { ok: false, msg: e.message };
-  }
-
-  g.lnkError = '';
-  store.save();
-  const extras = shortcuts.findAllByGroup(desktop, g.id).filter((p) => !util.samePath(p, g.lnkPath));
-  if (extras.length) desktopEntry.convergeLnks(extras).catch(() => {});
   return { ok: true, state: ser.serializeState() };
 }
 
@@ -126,51 +57,13 @@ async function renameGroup(id, name) {
   if (clean === g.name) return { ok: true, state: ser.serializeState() };
   if (nameTaken(clean, id)) return { ok: false, msg: `已经有叫「${clean}」的分区了` };
 
-  // 单主入口模式：桌面没有分区图标可改名，只改分区名（标签栏上的名字）
-  if (desktopEntry.entryMode() === 'single') {
-    g.name = clean;
-    g.lnkPath = '';
-    g.lnkError = '';
-    store.save();
-    trayMod.refreshTrayMenu();
-    return { ok: true, state: ser.serializeState() };
-  }
-
-  const { desktop, candidates, pick } = locateGroupLnk(g);
-  const newLnk = shortcuts.lnkPathFor(desktop, clean);
-
-  let warn = '';
-  try {
-    if (pick) {
-      // 认桌面上真实存在的那条来改名，而不是凭 g.lnkPath 猜
-      console.log('[rename]', path.basename(pick), '→', path.basename(newLnk));
-      const r = await shortcuts.rename(pick, newLnk, clean, g.id, g.iconPath);
-      if (r && r.warn) warn = r.warn;
-    } else if (!g.lnkPath) {
-      // 从来没建成过（比如首建就被同名文件挡住）：顺手补上
-      shortcuts.write(newLnk, { groupId: g.id, groupName: clean, iconPath: g.iconPath });
-    } else {
-      // 建成功过、现在桌面没有 = 用户删掉了。改名不该偷偷把它复活，
-      // 保持"没有桌面入口"这个状态，只改分区名。
-      warn = '桌面快捷方式已被删除';
-    }
-  } catch (e) {
-    return { ok: false, msg: e.message };
-  }
-
+  // 桌面没有分区图标可改，只改标签栏上的名字
   g.name = clean;
-  g.lnkPath = newLnk;
-  g.lnkError = warn;
+  g.lnkPath = '';
+  g.lnkError = '';
   store.save();
-
-  // 搬家之后桌面上若还留着同分区的旧入口（历史错位攒下的），一并收敛。
-  // 这步必须在 state 保存之后做：收敛失败也不能把改名结果回滚掉。
-  const extras = shortcuts.findAllByGroup(desktop, g.id).filter((p) => !util.samePath(p, newLnk));
-  if (extras.length) await desktopEntry.convergeLnks(extras);
-
   trayMod.refreshTrayMenu();
-  if (warn) console.warn('[rename]', warn);
-  return { ok: true, state: ser.serializeState(), warn };
+  return { ok: true, state: ser.serializeState() };
 }
 
 async function setGroupIcon(id) {
@@ -186,31 +79,9 @@ async function setGroupIcon(id) {
   if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
 
   try {
-    // 文件名必须每次不同：Windows 图标缓存按「路径」缓存，固定名覆盖内容的话，
-    // 桌面 lnk 虽然指对了文件，Explorer 仍然喂缓存的旧图 → 里外图标不一致。
+    // 文件名必须每次不同：Windows 图标缓存按「路径」缓存，固定名覆盖内容的话会一直显示旧图。
     // 用带时间戳的新文件名逼它重新读图；旧的无主 .ico 由 gcIcons 统一回收。
-    const ico = icon.imageToIco(r.filePaths[0], `group-${g.id}-${Date.now()}`);
-    g.iconPath = ico;
-
-    // 单主入口模式：桌面没有分区图标，换图标只影响标签栏
-    if (desktopEntry.entryMode() === 'single') {
-      store.save();
-      return { ok: true, state: ser.serializeState() };
-    }
-
-    const { desktop, pick } = locateGroupLnk(g);
-    if (pick) {
-      shortcuts.update(pick, { groupId: g.id, groupName: g.name, iconPath: ico });
-      g.lnkPath = pick;
-    } else {
-      const w = shortcuts.write(shortcuts.lnkPathFor(desktop, g.name), {
-        groupId: g.id, groupName: g.name, iconPath: ico
-      });
-      g.lnkPath = w.path;
-    }
-    // 换图标不该在桌面上留下第二个图标：顺手把同分区的多余入口收敛掉
-    const extras = shortcuts.findAllByGroup(desktop, g.id).filter((p) => !util.samePath(p, g.lnkPath));
-    if (extras.length) await desktopEntry.convergeLnks(extras);
+    g.iconPath = icon.imageToIco(r.filePaths[0], `group-${g.id}-${Date.now()}`);
   } catch (e) {
     return { ok: false, msg: '设置图标失败：' + e.message };
   }
@@ -219,7 +90,11 @@ async function setGroupIcon(id) {
   return { ok: true, state: ser.serializeState() };
 }
 
-async function deleteGroup(id, removeLnk, appsBack) {
+/**
+ * @param {string} id
+ * @param {boolean} appsBack 是否把本区的快捷方式放回桌面
+ */
+async function deleteGroup(id, appsBack) {
   const cfg = store.get();
   const i = cfg.groups.findIndex((x) => x.id === id);
   if (i < 0) return { ok: false, msg: '分区不存在' };
@@ -244,24 +119,6 @@ async function deleteGroup(id, removeLnk, appsBack) {
     }
   }
 
-  // 单主入口模式下分区本来就没有桌面图标，这一步自然什么都不做（findAllByGroup 为空），
-  // 保留逻辑是为了用户切回多入口模式后行为依旧正确。
-  if (removeLnk) {
-    // 删"这个分区的桌面入口"，不是删"g.lnkPath 那一个文件"。
-    // 历史重复图标就藏在 lnkPath 之外，只删记录里的那条等于永远删不干净。
-    const desktop = app.getPath('desktop');
-    const targets = new Set(shortcuts.findAllByGroup(desktop, g.id));
-    if (g.lnkPath) targets.add(g.lnkPath);
-    for (const p of targets) {
-      if (!fs.existsSync(p)) continue;
-      // 只删确认属于本分区的（--group 指纹），绝不因为路径相同就误删别人的
-      if (!shortcuts.isOurs(p, g.id)) continue;
-      try { await shortcuts.remove(p); } catch (e) { console.error('删除快捷方式失败', p, e.message); }
-    }
-    const left = shortcuts.findAllByGroup(desktop, g.id);
-    if (left.length) console.warn('[delete] 仍有入口没删掉：', left.map((p) => path.basename(p)).join(', '));
-  }
-
   cfg.groups.splice(i, 1);
   const next = cfg.groups[Math.min(i, cfg.groups.length - 1)];
   rt.pendingGroupId = next ? next.id : null;
@@ -273,8 +130,6 @@ async function deleteGroup(id, removeLnk, appsBack) {
 module.exports = {
   nameTaken,
   createGroup,
-  locateGroupLnk,
-  restoreGroupLnk,
   renameGroup,
   setGroupIcon,
   deleteGroup,

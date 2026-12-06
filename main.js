@@ -202,9 +202,8 @@ function bootstrap() {
       // 改名前的老入口先正名，否则后面的迁移/自愈都还在按旧名字打转
       await desktopEntry.migrateMainLnkName();
       if (rt.quitting) return;
-      // 先做一次性迁移：老版本留在桌面的那堆分区图标要收走，之后 repair 才不会
-      // 把它们当成"该有的入口"又认领回来。
-      migrated = await desktopEntry.migrateEntryMode();
+      // 老模式（每分区一个桌面图标）已冻结：还停在多入口模式的配置，启动时把图标收走并切换
+      migrated = await desktopEntry.migrateLegacyMulti();
       if (rt.quitting) return;
     } catch (e) { console.error('[bootstrap:migrate]', e); }
 
@@ -267,20 +266,7 @@ function bootstrapFirstRun() {
     g.iconPath = icon.makeDefaultGroupIco(g.name, g.id);
   } catch (e) { console.error('默认图标生成失败', e); }
 
-  // 单主入口模式不往桌面撒图标；分区只活在窗口的标签栏里
-  if (desktopEntry.entryMode() === 'multi') {
-    try {
-      const r = shortcuts.write(shortcuts.lnkPathFor(app.getPath('desktop'), g.name), {
-        groupId: g.id, groupName: g.name, iconPath: g.iconPath
-      });
-      g.lnkPath = r.path;
-    } catch (e) {
-      g.lnkPath = '';
-      g.lnkError = e.message;
-      console.error('创建桌面快捷方式失败：', e.message);
-    }
-  }
-
+  // 桌面不撒任何分区图标：分区只活在窗口的标签栏里
   cfg.groups.push(g);
   cfg.inited = true;
   store.save();

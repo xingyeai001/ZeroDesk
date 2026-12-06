@@ -7,10 +7,8 @@ contextBridge.exposeInMainWorld('api', {
   createGroup: (name, iconSrc) => ipcRenderer.invoke('group:create', { name, iconSrc }),
   renameGroup: (id, name) => ipcRenderer.invoke('group:rename', { id, name }),
   setGroupIcon: (id) => ipcRenderer.invoke('group:icon', id),
-  deleteGroup: (id, removeLnk, appsBack) => ipcRenderer.invoke('group:delete', { id, removeLnk, appsBack }),
+  deleteGroup: (id, appsBack) => ipcRenderer.invoke('group:delete', { id, appsBack }),
   pickImage: () => ipcRenderer.invoke('dialog:pickImage'),
-  revealLnk: (lnk) => ipcRenderer.invoke('group:revealLnk', lnk),
-  restoreLnk: (id) => ipcRenderer.invoke('group:restoreLnk', id),
   // 主入口（桌面唯一图标）
   restoreMainLnk: () => ipcRenderer.invoke('main:restoreLnk'),
   onEntryMigrated: (cb) => ipcRenderer.on('entry:migrated', (e, r) => cb(r)),

@@ -5,12 +5,10 @@ const store = require('./store');
 const icon = require('./icon');
 const adopt = require('./adopt');
 const rt = require('./state');
-const desktopEntry = require('./desktop-entry');
 
 /* ---------------- 序列化 ---------------- */
-// 图标 dataURL 缓存：每次 state:get 都重新 readFileSync + base64，改个图标/拖个排序都要
-// 把十几个 PNG 从头读一遍。按 mtime 命中，文件变了才重读。
-const fileDataCache = new Map();   // 绝对路径 -> { mtime, mime, url }
+// 图标 dataURL 缓存放在 rt.fileDataCache 里：每次 state:get 都重新 readFileSync + base64，
+// 改个图标/拖个排序都要把十几个 PNG 从头读一遍。按 mtime 命中，文件变了才重读。
 
 function dataUrlOfFile(file, mime) {
   try {
@@ -70,7 +68,6 @@ function serializeState() {
       closeToTray: !!cfg.closeToTray,
       cleanDesktopOnAdd: cfg.cleanDesktopOnAdd,
       iconSize: cfg.iconSize || 'm',
-      entryMode: desktopEntry.entryMode(),
       mainLnkExists: !!(cfg.mainLnk && fs.existsSync(cfg.mainLnk)),
       mainLnkError: cfg.mainLnkError || ''
     }

@@ -302,20 +302,6 @@ function renderTabs() {
       showMenu(e.clientX, e.clientY, [
         { label: '重命名分区', act: () => renameGroup(g) },
         { label: '更换分区图标', act: () => changeGroupIcon(g) },
-        // 入口没了就给"重建"，还在就给"在桌面显示"。
-        // 删掉之后不会自动长回来（自愈只在从未建成时补建），所以这里必须有一个恢复出口。
-        // 单主入口模式下桌面本来就没有分区图标，这两项整个不适用。
-        {
-          label: g.lnkExists ? '在桌面显示快捷方式' : '重新创建桌面快捷方式',
-          hidden: isSingle(),
-          act: async () => {
-            if (g.lnkExists) { window.api.revealLnk(g.lnkPath); return; }
-            const r = await window.api.restoreLnk(g.id);
-            if (!r.ok) return toast(r.msg || '创建失败');
-            applyState(r.state);
-            toast('桌面快捷方式已重建');
-          }
-        },
         {
           label: '把本区快捷方式放回桌面',
           act: async () => {
@@ -567,14 +553,11 @@ async function removeGroup(g) {
         }
       ]
       : [{ label: '删除分区', value: 'purge', kind: 'danger' }],
-    // 单主入口模式下分区本来就没有桌面图标，这个复选框无从谈起
-    checkbox: isSingle() ? '' : '同时移除桌面上的分区快捷方式（进回收站，可撤销）',
-    checked: !isSingle(),
     danger: true
   });
   if (!r) return;
 
-  const res = await window.api.deleteGroup(g.id, r.checked, r.action === 'restore');
+  const res = await window.api.deleteGroup(g.id, r.action === 'restore');
   if (!res.ok) { toast(res.msg || '删除失败'); return; }
   applyState(res.state);
 
@@ -863,9 +846,6 @@ function syncSettingsUI() {
     b.classList.toggle('on', b.dataset.v === S.settings.material);
   });
   $('#chkTray').checked = !!S.settings.closeToTray;
-  $('#segEntry').querySelectorAll('button').forEach((b) => {
-    b.classList.toggle('on', b.dataset.v === (S.settings.entryMode || 'single'));
-  });
   // 主入口被用户删掉了：给一个明确的"重建"提示，别让桌面真的变空还没人知道
   const ml = $('#btnMainLnk');
   if (ml) {
@@ -914,31 +894,6 @@ function wireSettings() {
     }
     toast(e.target.checked ? '关闭窗口后仍在托盘运行' : '关闭窗口将退出程序');
   };
-
-  // 桌面入口模式：切换会真的增删桌面图标，所以先问一句再动手
-  $('#segEntry').querySelectorAll('button').forEach((b) => {
-    b.onclick = async () => {
-      const v = b.dataset.v;
-      if (v === (S.settings.entryMode || 'single')) return;
-
-      const toSingle = v === 'single';
-      const n = S.groups.length;
-      const ask = await dialog({
-        title: toSingle ? '切换到单一主入口' : '切换回每区一个图标',
-        desc: toSingle
-          ? `桌面上的 ${n} 个分区图标会被移进回收站（可撤销），之后桌面只剩一个主入口，双击它就能看到全部分区。`
-          : '会为每个分区在桌面重新生成一个图标；主入口快捷方式会保留。',
-        question: toSingle ? '把桌面上的分区图标都收走？' : '',
-        okText: '切换',
-        danger: toSingle
-      });
-      if (!ask) return;
-
-      const r = await window.api.saveSettings({ entryMode: v });
-      if (r && r.state) { S.settings = r.state.settings; applyTheme(); syncSettingsUI(); render(); }
-      toast(r && r.entryMsg ? r.entryMsg : (toSingle ? '已切换为单一主入口' : '已切换为每区一个图标'));
-    };
-  });
 
   $('#btnMainLnk').onclick = async (e) => {
     const btn = e.currentTarget;

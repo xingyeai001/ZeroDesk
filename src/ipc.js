@@ -10,9 +10,7 @@
 const { app, shell, dialog, ipcMain, nativeImage } = require('electron');
 const fs = require('fs');
 const store = require('./store');
-const shortcuts = require('./shortcuts');
 const rt = require('./state');
-const util = require('./util');
 const desktopEntry = require('./desktop-entry');
 const iconsCache = require('./icons-cache');
 const trayMod = require('./tray');
@@ -45,8 +43,6 @@ const RULES = {
   'group:icon': shortId,
   'group:toDesktop': shortId,
   'group:switch': shortId,
-  'group:restoreLnk': shortId,
-  'group:revealLnk': str,
   'apps:add': shortId,
   'apps:addPaths': (p) => isObj(p) && shortId(p.groupId) && Array.isArray(p.paths)
     && p.paths.length > 0 && p.paths.length <= MAX_PATHS && p.paths.every((x) => str(x)),
@@ -93,7 +89,6 @@ function cleanSettings(patch) {
   const out = {};
   if (oneOf(['system', 'dark', 'light'], patch.theme)) out.theme = patch.theme;
   if (oneOf(['solid', 'acrylic', 'mica'], patch.material)) out.material = patch.material;
-  if (oneOf(['single', 'multi'], patch.entryMode)) out.entryMode = patch.entryMode;
   if (bool(patch.closeToTray)) out.closeToTray = patch.closeToTray;
   // 三态：true = 移到回收站，false = 留在桌面，null = 每次问
   if (patch.cleanDesktopOnAdd === null || bool(patch.cleanDesktopOnAdd)) out.cleanDesktopOnAdd = patch.cleanDesktopOnAdd;
@@ -108,7 +103,7 @@ function registerIpc() {
   handle('group:create', (e, p) => groups.createGroup(p.name, p.iconSrc));
   handle('group:rename', (e, p) => groups.renameGroup(p.id, p.name));
   handle('group:icon', (e, id) => groups.setGroupIcon(id));
-  handle('group:delete', (e, p) => groups.deleteGroup(p.id, !!p.removeLnk, !!p.appsBack));
+  handle('group:delete', (e, p) => groups.deleteGroup(p.id, !!p.appsBack));
 
   handle('dialog:pickImage', async () => {
     const r = await dialog.showOpenDialog(rt.win, {
@@ -185,17 +180,6 @@ function registerIpc() {
   });
 
   handle('group:switch', (e, id) => { rt.pendingGroupId = id; return true; });
-  handle('group:revealLnk', (e, lnk) => {
-    // 认的是"这个分区的入口"，不是"某一条记忆中的路径"：
-    // 用户手动改过名之后，界面上那串旧路径点开只会报"找不到"。
-    const known = !!lnk && fs.existsSync(lnk) && store.get().groups.some(
-      (g) => util.samePath(g.lnkPath, lnk) || shortcuts.isOurs(lnk, g.id)
-    );
-    if (known) { shell.showItemInFolder(lnk); return { ok: true }; }
-    return { ok: false, msg: '桌面上找不到这个快捷方式' };
-  });
-
-  handle('group:restoreLnk', (e, id) => groups.restoreGroupLnk(id));
 
   handle('settings:set', async (e, rawPatch) => {
     const patch = cleanSettings(rawPatch);
@@ -212,27 +196,7 @@ function registerIpc() {
       }
     }
 
-    // 桌面入口模式切换：这不只是改个开关，桌面上真会有图标进出，必须当场落实并回报数量
-    let entryMsg = '';
-    let trashed = 0;
-    if (patch.entryMode && patch.entryMode !== desktopEntry.entryMode()) {
-      cfg.entryMode = patch.entryMode;
-      store.save();
-      if (patch.entryMode === 'single') {
-        // 用户是主动切过来的：主入口必须马上在，否则桌面就真的空了
-        trashed = await desktopEntry.trashAllGroupLnks('切换到单主入口');
-        desktopEntry.ensureMainLnk(true);
-        entryMsg = trashed
-          ? `已把 ${trashed} 个分区图标移进回收站，桌面只留一个主入口`
-          : '桌面只留一个主入口';
-      } else {
-        const n = desktopEntry.ensureGroupLnks();
-        entryMsg = `已为 ${n} 个分区重建桌面图标`;
-      }
-      trayMod.refreshTrayMenu();
-      store.save();
-    }
-
+    // 桌面入口模式已经冻结成单入口，这里不再有"切换模式"这一步
     if (bool(patch.closeToTray)) cfg.closeToTray = patch.closeToTray;
     // 以前只收 boolean，于是用户一旦选了"记住"，就再也没法退回"每次问我"。
     if (patch.cleanDesktopOnAdd === null || bool(patch.cleanDesktopOnAdd)) {
@@ -257,9 +221,7 @@ function registerIpc() {
       ok: true,
       state: ser.serializeState(),
       closeToTray: !!cfg.closeToTray,
-      msg: materialMsg || entryMsg,
-      entryMsg,
-      trashed
+      msg: materialMsg
     };
   });
 

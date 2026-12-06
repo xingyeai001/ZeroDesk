@@ -35,7 +35,7 @@ describe('拖出窗口与桌面清理（在 Electron 主进程里跑）', { skip
       it(c.name, () => { assert.equal(c.ok, true, c.msg || '失败'); });
     }
     it('检查项数量符合预期（脚本里的检查一条没少跑）', () => {
-      assert.equal(first.result.length, 7);
+      assert.equal(first.result.length, 8);
     });
   } else {
     it('Electron 子进程返回了检查结果', () => {

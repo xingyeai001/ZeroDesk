@@ -50,7 +50,7 @@ function runOnce(seed) {
 
   await step('first', async () => {
     const s = await api.getState();
-    return { n: s.groups.length, name: s.groups[0] && s.groups[0].name, entryMode: s.settings.entryMode };
+    return { n: s.groups.length, name: s.groups[0] && s.groups[0].name };
   });
   await step('create', async () => {
     const r = await api.createGroup('工作', '');
@@ -122,7 +122,7 @@ function runOnce(seed) {
     return { ok: r.ok, names: names(r.state) };
   });
   await step('delete', async () => {
-    const r = await api.deleteGroup(gid, false, true);
+    const r = await api.deleteGroup(gid, true);
     return { ok: r.ok, n: r.state.groups.length, restored: r.restored, kept: r.kept };
   });
   await step('mainLnk', async () => {
@@ -255,7 +255,7 @@ describe('IPC 全链路（隔离启动整个应用）', { skip: process.platform
     });
   };
 
-  need('first', { n: 1, name: '我的软件', entryMode: 'single' }, '首次启动自带一个分区，单入口模式');
+  need('first', { n: 1, name: '我的软件' }, '首次启动自带一个分区');
   need('create', { ok: true, n: 2, current: true }, '新建分区并自动切过去');
   need('dupGroup', { ok: false, msg: '已经有叫「工作」的分区了' }, '重名分区被拒绝');
   need('add', {
