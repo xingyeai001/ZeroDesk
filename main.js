@@ -260,6 +260,23 @@ function bootstrap() {
         buttons: ['知道了']
       });
     }
+
+    // 收纳目录不正常：副本落在临时目录（会被系统清掉），或者干脆建不出来（条目只能
+    // 直接指向原文件）。这不能只在日志里留一行 —— 用户看到的是"加进去了"，
+    // 实际重启后可能是一格子"找不到"。每次启动都说，直到目录恢复为止。
+    const adoptStatus = adopt.status();
+    if (adoptStatus !== 'ok' && win && !win.isDestroyed()) {
+      const where = adoptStatus === 'temp'
+        ? `快捷方式副本现在存在临时目录里：\n${adopt.getAdoptDir()}\n\n临时目录会被系统清理，清理后分区里的快捷方式会全部失效。`
+        : '快捷方式副本目录建不出来，现在加进来的快捷方式只会直接指向原文件，原文件一移动就失效。';
+      dialog.showMessageBox(win, {
+        type: 'warning',
+        title: '快捷方式收纳目录不可用',
+        message: '程序还能用，但这次收编的快捷方式不保险。',
+        detail: `${where}\n\n建议检查这个目录是否可写，或把它从安全软件的防护里排除：\n${app.getPath('userData')}`,
+        buttons: ['知道了']
+      }).catch(() => { /* 窗口已经关了就不打扰 */ });
+    }
   });
 }
 
@@ -1563,12 +1580,19 @@ async function deleteGroup(id, removeLnk, appsBack) {
 }
 
 /* ---------------- 软件操作 ---------------- */
+/**
+ * 把一批文件变成分区条目。
+ * @returns {Promise<{apps: object[], failed: string[]}>}
+ *   apps   = 新条目
+ *   failed = 没能存下副本的快捷方式：条目直接指向了原文件（见 adopt.isDegraded）
+ */
 async function collectApps(paths) {
   const list = (paths || []).filter((p) => p && fs.existsSync(p) && /\.(exe|lnk|url)$/i.test(p));
 
   // 一次拖 20 个文件时，串行 await 就是 20 次 getFileIcon 排队；并发一下快一个量级
   const CONCURRENCY = 6;
   const out = [];
+  const failed = [];
   let cursor = 0;
   const worker = async () => {
     while (cursor < list.length) {
@@ -1576,6 +1600,8 @@ async function collectApps(paths) {
       // 快捷方式先收养一份副本到自己的目录：
       // 这样之后桌面上那个图标删掉，分区里这条依然能点开，不会跟着失效。
       const stored = adopt.adopt(p);
+      // 副本没落盘，条目退化成直接指向原文件。记下来：调用方据此保留桌面原件，并告诉用户
+      if (adopt.isDegraded(p, stored)) failed.push(p);
       if (!iconMem[stored]) {
         try {
           const data = await icon.appIconDataURL(stored);
@@ -1597,7 +1623,23 @@ async function collectApps(paths) {
 
   // 必须把它们自己的 path 传进去：这几条此刻还没进 store，见 saveIconCache 的注释
   saveIconCache(out.map((a) => a.path));
-  return out;
+  return { apps: out, failed };
+}
+
+/**
+ * 收编出了状况时给用户看的一句话；一切正常返回空串。
+ * 只写日志不够：界面显示"已添加"，实际条目指向的是随时会没的文件，用户无从察觉。
+ */
+function adoptionWarn(failed) {
+  const msgs = [];
+  const n = (failed || []).length;
+  if (n) {
+    msgs.push(`有 ${n} 个快捷方式没能存下副本，程序会直接指向原文件（原文件已保留，没有收走）。`);
+  }
+  if (adopt.status() === 'temp') {
+    msgs.push('快捷方式的收纳目录不可用，这次的副本存在临时目录里，可能被系统清理。');
+  }
+  return msgs.join(' ');
 }
 
 /**
@@ -1606,15 +1648,9 @@ async function collectApps(paths) {
  */
 async function maybeCleanDesktop(sources) {
   const cfg = store.get();
-  const onDesktop = (sources || []).filter((p) => {
-    if (!p || !fs.existsSync(p) || !adopt.isShortcut(p)) return false;
-    // 用户桌面 + 公共桌面都要算。
-    // 之前这里只认用户桌面，理由是"公共桌面改动要管理员权限"—— 实测是错的：
-    // C:\Users\Public\Desktop 对普通用户可写。而 C 盘安装的软件（Edge / NVIDIA /
-    // 卡巴斯基 / Epic / Creative App）图标恰好都放在公共桌面，于是它们永远收不走，
-    // 用户看到的就是"C 盘的只复制、D 盘的会被移走"，跟盘符半点关系没有。
-    return adopt.isOnDesktop(p);
-  });
+  // 只收"已经被收编成副本"的桌面原件。正被条目直接引用的（收编失败的退化形态）不能收，
+  // 判定和理由都在 adopt.cleanableSources 里。
+  const onDesktop = adopt.cleanableSources(sources, { isReferenced: isRegisteredPath });
   if (!onDesktop.length) return 0;
 
   let decision = cfg.cleanDesktopOnAdd;
@@ -1905,9 +1941,9 @@ async function onAppsAdd(e, groupId) {
   });
   if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
 
-  const added = await collectApps(r.filePaths);
+  const collected = await collectApps(r.filePaths);
   let n = 0;
-  added.forEach((a) => {
+  collected.apps.forEach((a) => {
     // 同一份快捷方式再拖一次时，副本文件名可能已经变了（.lnk 内容带时间戳），
     // 只比 path 挡不住；再按「原件在哪」比一次，免得同一个软件多出一个格子。
     if (g.apps.some((x) => x.path.toLowerCase() === a.path.toLowerCase()
@@ -1923,7 +1959,7 @@ async function onAppsAdd(e, groupId) {
     if (quitting) return;
     maybeCleanDesktop(r.filePaths).catch((e) => console.error('[clean]', e));
   });
-  return { ok: true, added: n, moved: 0, state };
+  return { ok: true, added: n, moved: 0, state, warn: adoptionWarn(collected.failed) };
 }
 
 async function onAppsAddPaths(e, payload) {
@@ -1933,10 +1969,10 @@ async function onAppsAddPaths(e, payload) {
   const g = store.findGroup(groupId);
   if (!g) return { ok: false, msg: '分区不存在' };
 
-  const added = await collectApps(paths || []);
+  const collected = await collectApps(paths || []);
   let n = 0;
   let ins = at;
-  added.forEach((a) => {
+  collected.apps.forEach((a) => {
     // 同一份快捷方式再拖一次时，副本文件名可能已经变了（.lnk 内容带时间戳），
     // 只比 path 挡不住；再按「原件在哪」比一次，免得同一个软件多出一个格子。
     if (g.apps.some((x) => x.path.toLowerCase() === a.path.toLowerCase()
@@ -1956,7 +1992,7 @@ async function onAppsAddPaths(e, payload) {
     if (quitting) return;
     maybeCleanDesktop(paths || []).catch((e) => console.error('[clean]', e));
   });
-  return { ok: true, added: n, moved: 0, state };
+  return { ok: true, added: n, moved: 0, state, warn: adoptionWarn(collected.failed) };
 }
 
 async function onAppsRemove(e, { groupId, path: p, silent }) {

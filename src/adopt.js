@@ -9,28 +9,44 @@ const fs = require('fs');
 const crypto = require('crypto');
 
 let adoptDir = '';
+let inTemp = false;      // true = 副本落在临时目录这个降级位置上（见 init）
 
-function init(userDataDir) {
+function init(userDataDir, fallbackDir) {
   const want = path.join(userDataDir, 'shortcuts');
   try {
     fs.mkdirSync(want, { recursive: true });
     adoptDir = want;
+    inTemp = false;
   } catch (e) {
     // 建不出来不能让主进程崩（权限 / 磁盘满 / 同名文件占位）。
     // 退到临时目录：本轮仍能收养，只是重启后副本可能没了。
     console.error('[adopt.init] 快捷方式目录不可用，降级到临时目录:', e.message);
-    const fallback = path.join(require('os').tmpdir(), 'desktop-launcher-shortcuts');
+    const fallback = fallbackDir || path.join(require('os').tmpdir(), 'desktop-launcher-shortcuts');
     try {
       fs.mkdirSync(fallback, { recursive: true });
       adoptDir = fallback;
+      inTemp = true;
     } catch (e2) {
       console.error('[adopt.init] 临时目录也建不出来，收养功能将退化为引用原路径:', e2.message);
       adoptDir = '';
+      inTemp = false;
     }
   }
 }
 
 function getAdoptDir() { return adoptDir; }
+
+/**
+ * 收纳目录的状态。降级不该只躺在日志里：
+ *   ok   = 正常
+ *   temp = 副本落在临时目录，系统清理时会被连锅端，之后分区里的快捷方式全部失效
+ *   none = 连临时目录都建不出来，快捷方式条目只能直接指向原文件，原文件一挪就失效
+ * 主进程在启动时和每次收编后都会据此提示用户。
+ */
+function status() {
+  if (!adoptDir) return 'none';
+  return inTemp ? 'temp' : 'ok';
+}
 
 function isShortcut(p) {
   return /\.(lnk|url)$/i.test(p || '');
@@ -138,6 +154,42 @@ function adopt(srcPath) {
 }
 
 /**
+ * 收编有没有真正完成。
+ * exe 本来就不复制（软件本体太重），不算失败；从收纳目录里拖回来的也不算。
+ * 算失败的只有一种：快捷方式本该留一份副本，结果条目直接指向了原文件。
+ */
+function isDegraded(srcPath, storedPath) {
+  return isShortcut(srcPath) && storedPath === srcPath && !isAdopted(srcPath);
+}
+
+/**
+ * 加完软件后，哪些桌面原件可以收走。
+ *
+ * 两个条件缺一不可：它得是桌面上的快捷方式，而且**没有任何条目直接指着它**。
+ * 后一条是补的：收编失败时 adopt() 会退化成"条目直接引用原文件"，这时原文件就是
+ * 条目本身。以前这里不看收编结果照样把它收进回收站，用户看到的是刚拖进来、
+ * 桌面图标没了、格子里立刻写着"找不到"。判据不成立就不收，宁可桌面少干净一个。
+ *
+ * @param {string[]} sources   用户拖进来 / 选进来的原始路径
+ * @param {object} [opts]
+ * @param {string} [opts.desktopDir] 用户桌面目录（默认取系统桌面）
+ * @param {(p: string) => boolean} [opts.isReferenced] 这个路径是否正被某个条目直接引用
+ */
+function cleanableSources(sources, opts) {
+  const o = opts || {};
+  return (sources || []).filter((p) => {
+    if (!p || !fs.existsSync(p) || !isShortcut(p)) return false;
+    if (o.isReferenced && o.isReferenced(p)) return false;
+    // 用户桌面 + 公共桌面都要算。
+    // 之前这里只认用户桌面，理由是"公共桌面改动要管理员权限"—— 实测是错的：
+    // C:\Users\Public\Desktop 对普通用户可写。而 C 盘安装的软件（Edge / NVIDIA /
+    // 卡巴斯基 / Epic / Creative App）图标恰好都放在公共桌面，于是它们永远收不走，
+    // 用户看到的就是"C 盘的只复制、D 盘的会被移走"，跟盘符半点关系没有。
+    return isOnDesktop(p, o.desktopDir);
+  });
+}
+
+/**
  * 清理没人引用的副本。
  * ⚠️ 目前**没有**在删分区/删条目后自动调用，也不建议加：
  * 那些副本往往就是用户那份快捷方式的最后一份，为了省几百字节把它删掉，
@@ -161,12 +213,12 @@ function gc(keepPaths, minAgeDays = 30) {
 }
 
 /** 源文件是否在桌面上（用来判断"要不要顺手清理桌面"） */
-function isOnDesktop(p) {
+function isOnDesktop(p, desktopDir) {
   if (!p) return false;
   const dirs = [];
   try {
     // 用户桌面 + 公共桌面（部分安装程序把图标放公共桌面）
-    dirs.push(path.normalize(require('electron').app.getPath('desktop')).toLowerCase());
+    dirs.push(path.normalize(desktopDir || require('electron').app.getPath('desktop')).toLowerCase());
     dirs.push(path.normalize(process.env.PUBLIC || 'C:\\Users\\Public').toLowerCase() + '\\desktop');
   } catch (e) { /* 拿不到就只按目录名判断 */ }
   const t = path.normalize(p).toLowerCase();
@@ -177,14 +229,14 @@ function isOnDesktop(p) {
  * 把收养的副本"还"回桌面。
  * 用原名还原（app.orig 的 basename）；桌面上已有同名且内容不同的，加 (2) 另存，绝不覆盖。
  */
-function restoreToDesktop(app) {
+function restoreToDesktop(app, desktopDir) {
   const src = app && app.path;
   if (!src) return { ok: false, msg: '没有路径' };
   if (!isShortcut(src)) return { ok: false, msg: '这是程序本体，不涉及桌面快捷方式' };
   if (!fs.existsSync(src)) return { ok: false, msg: '快捷方式副本已不在' };
 
   let desktop = '';
-  try { desktop = require('electron').app.getPath('desktop'); }
+  try { desktop = desktopDir || require('electron').app.getPath('desktop'); }
   catch (e) { return { ok: false, msg: '拿不到桌面路径' }; }
 
   const ext = path.extname(src).toLowerCase();
@@ -217,4 +269,7 @@ function restoreToDesktop(app) {
   }
 }
 
-module.exports = { init, getAdoptDir, adopt, isShortcut, isAdopted, isOnDesktop, restoreToDesktop };
+module.exports = {
+  init, getAdoptDir, status, adopt, isShortcut, isAdopted, isDegraded, cleanableSources,
+  isOnDesktop, restoreToDesktop
+};

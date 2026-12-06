@@ -459,7 +459,7 @@ async function addViaDialog() {
     return;
   }
   applyState(r.state);
-  toast(r.added ? `已添加 ${r.added} 个` : '这些都已经在分区里了');
+  addedNotice(r);
 }
 
 /* ---------------- 拖入文件 ---------------- */
@@ -509,8 +509,22 @@ window.addEventListener('drop', async (e) => {
   const r = await window.api.addPaths(g.id, paths, Number.isFinite(at) ? at : -1);
   if (!r.ok) { toast(r.msg || '添加失败'); return; }
   applyState(r.state);
-  toast(r.added ? `已添加 ${r.added} 个` : '这些都已经在分区里了');
+  addedNotice(r);
 });
+
+/** 添加完成后的提示。收编出了状况就用提示卡（要停得够久、说得清楚），否则一句话 toast */
+function addedNotice(r) {
+  if (r.warn) {
+    notice({
+      title: '收编没有完全成功',
+      desc: (r.added ? `已添加 ${r.added} 个。` : '') + r.warn,
+      timeout: 14000,
+      actions: [{ label: '知道了', kind: 'primary', act: () => {} }]
+    });
+    return;
+  }
+  toast(r.added ? `已添加 ${r.added} 个` : '这些都已经在分区里了');
+}
 
 /* ---------------- 弹窗 ---------------- */
 function dialog(opts) {

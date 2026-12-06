@@ -12,6 +12,7 @@
   },
   "scripts": {
     "start": "electron .",
+    "test": "node test/run.js",
     "icon": "node build/mkicon.js",
     "dist:dir": "electron-builder --win dir --x64",
     "dist:setup": "electron-builder --win nsis --x64"
