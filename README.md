@@ -57,6 +57,8 @@ Zero Desk 把「分区」搬到窗口里：桌面只剩一个图标，分区是�
 
 排查用的现场记录都在 `%APPDATA%\desktop-launcher\main.log`，关键字：`[window:render-process-gone]`（含退出码）、`[window:did-fail-load]`、`[renderer:console]`、`[app:child-process-gone]`。
 
+从 0.2.3 起，渲染进程首次崩溃时还会写一组 `[diag]` 开头的行：系统版本、是否打包、内核隔离（HVCI）状态、已注册的杀毒软件、常见安全软件是否在跑。如果你遇到白屏，把这几行贴出来就能直接看出是不是本机安全软件拦的。
+
 ## 从源码跑
 
 需要 Node 20+。

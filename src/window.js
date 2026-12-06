@@ -7,6 +7,7 @@ const os = require('os');
 const store = require('./store');
 const rt = require('./state');
 const log = require('./log');
+const diag = require('./diag');
 
 /* ---------------- 窗口 ---------------- */
 /* 亚克力/云母（DWMWA_SYSTEMBACKDROP_TYPE）需要 Win11 22H2（build 22621）起。
@@ -153,7 +154,12 @@ function createWindow() {
 
     // 首屏没出来就崩：先给一次重载机会（偶发的显存抖动也能救回来）
     bootCrashes += 1;
-    if (bootCrashes === 1) { reload('首次启动崩溃'); return; }
+    if (bootCrashes === 1) {
+      // 只有首屏崩溃才拍现场快照：这时候才可能是"本机环境拦沙箱"，值得留证据
+      diag.logEnvSnapshot();
+      reload('首次启动崩溃');
+      return;
+    }
 
     if (store.get().sandboxDisabled) {
       // 已经降级过还崩：没有更保守的手段了，至少把原因说清楚
