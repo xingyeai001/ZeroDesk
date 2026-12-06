@@ -88,22 +88,32 @@ npm run dist:setup   # 安装包 → dist/ZeroDesk-Setup-<version>.exe
 ## 目录
 
 ```
-main.js              主进程：窗口、托盘、IPC、入口模式、迁移与自愈
+main.js              启动流程：命令行入口、沙箱开关、单实例、初始化，以及把各模块组装起来
 preload.js           预加载桥（contextIsolation）
 renderer/
   index.html  app.js  style.css
 src/
-  store.js           配置读写
+  state.js           各模块共享的运行时状态
+  log.js             落盘日志（userData/main.log）
+  ipc.js             接口注册：来源校验、参数校验
+  window.js          主窗口、位置记忆、界面材质、白屏自愈
+  tray.js            托盘与窗口唤起
+  groups.js          分区的增删改
+  apps.js            软件条目：加入、移除、放回桌面、启动
+  drag.js            拖出窗口
+  serialize.js       整理发给界面的数据
+  desktop-entry.js   桌面入口：主入口、启动自愈、迁移
+  adopt.js           收编与还原
+  dragland.js        拖出窗口后怎么判定"落在了桌面上"
   shortcuts.js       .lnk 读写（Electron shell.writeShortcutLink）
+  store.js           配置读写
   icon.js            图标提取：PE 资源 / UWP / ICO 封装 / 回收
   peicon.js          PE 资源段解析
   png.js             纯 JS PNG 编码（不依赖原生模块）
-  adopt.js           收编与还原
-  dragland.js        拖出窗口后怎么判定"落在了桌面上"
   launch.js          启动与失效识别
 assets/              应用图标、托盘图标（4 档按 DPI）
 build/               打包图标与图标工具
-test/                单元测试（npm test）
+test/                测试（npm test）
 ```
 
 ## 几个不显然的实现决定

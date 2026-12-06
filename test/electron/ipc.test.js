@@ -95,6 +95,13 @@ function runOnce() {
     const c = await api.saveSettings({ theme: 'dark' });
     return { size: a.state.settings.iconSize, kept: b.state.settings.iconSize, theme: c.state.settings.theme };
   });
+  await step('guard', async () => {
+    const rename = await api.renameGroup('', '空编号');
+    const add = await api.addPaths(gid, [], -1);
+    const reorder = await api.reorder(gid, '不是数字', 0);
+    const settings = await api.saveSettings({ theme: '不是合法主题', iconSize: 'l' });
+    return { rename, add, reorder, theme: settings.state.settings.theme, size: settings.state.settings.iconSize };
+  });
   await step('launchUnknown', async () => {
     const r = await api.launch('C:\\\\Windows\\\\System32\\\\cmd.exe');
     return { ok: r.ok, msg: r.msg };
@@ -188,6 +195,13 @@ describe('IPC 全链路（隔离启动整个应用）', { skip: process.platform
   need('rename', { ok: true, name: '工作区' }, '分区改名');
   need('switch', { accepted: true, current: true }, '切换分区');
   need('settings', { size: 'l', kept: 'l', theme: 'dark' }, '设置：合法的生效，非法的被忽略');
+  need('guard', {
+    rename: { ok: false, msg: '参数不合法' },
+    add: { ok: false, msg: '参数不合法' },
+    reorder: { ok: false, msg: '参数不合法' },
+    theme: 'dark',
+    size: 'l'
+  }, '参数不合法的调用被拒绝，设置里的非法取值被忽略');
   need('launchUnknown', { ok: false, msg: '这个路径不在任何分区里，已拒绝启动' }, '没登记过的程序不能借它启动');
   need('putBack', { ok: true, existed: true }, '放回桌面：桌面已有同样的一份就不重复写');
   need('remove', { ok: true, names: ['Bad', 'Good'] }, '从分区移除');
