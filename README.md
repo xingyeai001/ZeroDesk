@@ -91,9 +91,11 @@ src/
   peicon.js          PE 资源段解析
   png.js             纯 JS PNG 编码（不依赖原生模块）
   adopt.js           收编与还原
+  dragland.js        拖出窗口后怎么判定"落在了桌面上"
   launch.js          启动与失效识别
 assets/              应用图标、托盘图标（4 档按 DPI）
 build/               打包图标与图标工具
+test/                单元测试（npm test）
 ```
 
 ## 几个不显然的实现决定
