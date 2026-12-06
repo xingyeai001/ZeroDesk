@@ -28,6 +28,10 @@ contextBridge.exposeInMainWorld('api', {
   setAppIcon: (groupId, p) => ipcRenderer.invoke('apps:icon', { groupId, path: p }),
   refreshIcons: () => ipcRenderer.invoke('icons:refresh'),
   cleanDesktopDupes: () => ipcRenderer.invoke('apps:cleanDesktopDupes'),
+  // 全部放回桌面 / 备份
+  allToDesktop: () => ipcRenderer.invoke('all:toDesktop'),
+  exportBackup: () => ipcRenderer.invoke('backup:export'),
+  openBackupFolder: () => ipcRenderer.invoke('backup:open'),
   launch: (p) => ipcRenderer.invoke('apps:launch', p),
   reveal: (p) => ipcRenderer.invoke('apps:reveal', p),
 

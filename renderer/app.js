@@ -1010,6 +1010,57 @@ function wireSettings() {
       btn.textContent = old;
     }
   };
+
+  wireBackupActions();
+}
+
+/* ---------------- 备份与还原 ---------------- */
+function wireBackupActions() {
+  // 全部放回桌面：把所有"从桌面收来"的快捷方式还回去，分区里的条目保留
+  $('#btnAllToDesktop').onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const ask = await dialog({
+        title: '把快捷方式全部放回桌面',
+        desc: '所有"从桌面收来的快捷方式"都会再复制回桌面，桌面上会重新出现这些图标；分区里的条目不受影响。',
+        okText: '放回桌面'
+      });
+      if (!ask) return;
+      const r = await window.api.allToDesktop();
+      if (!r.ok) return toast(r.msg || '操作失败');
+      if (!r.added && !r.existed) {
+        return toast(r.skipped ? '没有可放回的快捷方式（它们不是从桌面收来的）' : '没有可放回的快捷方式');
+      }
+      toast(`已放回 ${r.added} 个${r.existed ? `，${r.existed} 个原本就在桌面` : ''}${r.fail ? `，${r.fail} 个失败` : ''}`);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  // 导出备份：整份拷贝，不改本机状态
+  $('#btnExportBackup').onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const r = await window.api.exportBackup();
+      if (!r.ok) {
+        if (!r.canceled) toast(r.msg || '导出失败');
+        return;
+      }
+      notice({
+        title: '备份已导出',
+        desc: `${r.path}\n共 ${r.copied} 个文件（含一份还原说明）`,
+        timeout: 15000,
+        actions: [
+          { label: '打开文件夹', kind: 'primary', act: () => window.api.openBackupFolder() },
+          { label: '知道了', act: () => {} }
+        ]
+      });
+    } finally {
+      btn.disabled = false;
+    }
+  };
 }
 
 /* ---------------- 提示 ---------------- */

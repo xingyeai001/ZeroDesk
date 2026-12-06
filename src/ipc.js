@@ -21,6 +21,7 @@ const ser = require('./serialize');
 const groups = require('./groups');
 const apps = require('./apps');
 const drag = require('./drag');
+const backup = require('./backup');
 
 /* ---------------- 参数与来源校验 ---------------- */
 const MAX_NAME = 80;        // 分区名长度上限
@@ -160,6 +161,28 @@ function registerIpc() {
     return { ok: true, total: r.total, got: r.ok, state: ser.serializeState() };
   });
   handle('apps:cleanDesktopDupes', () => apps.cleanDesktopDupes());
+
+  // 全部放回桌面：所有分区里"从桌面收来"的快捷方式一次性还回去（条目保留）
+  handle('all:toDesktop', () => apps.onAllToDesktop());
+
+  // 导出备份：选一个保存位置，把配置和所有快捷方式副本整份拷过去
+  handle('backup:export', async () => {
+    const r = await dialog.showOpenDialog(rt.win, {
+      title: '选择备份保存位置',
+      properties: ['openDirectory', 'createDirectory']
+    });
+    if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+    const out = backup.exportBackup(app.getPath('userData'), r.filePaths[0]);
+    if (out.ok) backup.remember(out.path);
+    return out;
+  });
+  // 只打开"刚导出的那一个"，不接受任意路径
+  handle('backup:open', () => {
+    const p = backup.lastPath();
+    if (!p || !fs.existsSync(p)) return { ok: false, msg: '还没有导出过备份' };
+    shell.showItemInFolder(p);
+    return { ok: true };
+  });
 
   handle('group:switch', (e, id) => { rt.pendingGroupId = id; return true; });
   handle('group:revealLnk', (e, lnk) => {

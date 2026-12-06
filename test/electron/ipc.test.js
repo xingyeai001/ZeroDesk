@@ -170,21 +170,28 @@ function runOnce(seed) {
 
 const first = runOnce();
 
-// 第二轮：预置好数据再启动，验证搜索和键盘操作（它们读的是界面自己那份状态，
-// 所以必须让界面从一开始就带着数据）
-const second = runOnce(({ page, good }) => ({
-  config: {
-    inited: true,
-    groups: [{
-      id: 'g1',
-      name: '我的软件',
-      apps: [
-        { name: 'Page', path: page, orig: '', fromDesktop: false },
-        { name: 'Good', path: good, orig: '', fromDesktop: false }
-      ]
-    }]
-  },
-  script: `
+// 第二轮：预置好数据再启动，验证搜索、键盘操作和"全部放回桌面"（它们读的是界面
+// 自己那份状态，所以必须让界面从一开始就带着数据）
+const second = runOnce(({ ud, desktop, page, good }) => {
+  // 一条"从桌面收来"的快捷方式：副本在收纳目录里，桌面原件已经没了
+  const shDir = path.join(ud, 'shortcuts');
+  fs.mkdirSync(shDir, { recursive: true });
+  const copy = path.join(shDir, 'fromdesktop.url');
+  fs.writeFileSync(copy, '[InternetShortcut]\r\nURL=https://fromdesk.example\r\n');
+  return {
+    config: {
+      inited: true,
+      groups: [{
+        id: 'g1',
+        name: '我的软件',
+        apps: [
+          { name: 'Page', path: page, orig: '', fromDesktop: false },
+          { name: 'Good', path: good, orig: '', fromDesktop: false },
+          { name: '来自桌面', path: copy, orig: path.join(desktop, '来自桌面.url'), fromDesktop: true }
+        ]
+      }]
+    },
+    script: `
 (async () => {
   const R = {};
   const step = async (k, fn) => { try { R[k] = await fn(); } catch (e) { R[k] = { error: String((e && e.message) || e) }; } };
@@ -221,14 +228,20 @@ const second = runOnce(({ page, good }) => ({
   });
   await step('ime', () => {
     // 直接打字（非输入框有焦点）应该把字送进搜索框并开始搜索
-    const e = new KeyboardEvent('keydown', { key: 'g', bubbles: true });
-    window.dispatchEvent(e);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }));
     return { value: box.value, hits: names() };
   });
+  await step('allBack', async () => apiAllBack());
   return JSON.stringify(R);
+
+  async function apiAllBack() {
+    const r = await window.api.allToDesktop();
+    return r;
+  }
 })()
 `
-}));
+  };
+});
 
 describe('IPC 全链路（隔离启动整个应用）', { skip: process.platform !== 'win32' }, () => {
   const S = first.steps || {};
@@ -291,12 +304,17 @@ describe('搜索与键盘操作（预置数据后启动）', { skip: process.pla
     });
   };
 
-  need('groupView', { names: ['Page', 'Good'], head: true }, '启动后显示当前分区的软件');
+  need('groupView', { names: ['Page', 'Good', '来自桌面'], head: true }, '启动后显示当前分区的软件');
   need('hit', { hits: ['Page'], badge: '我的软件', sel: 0, headHidden: true, draggable: false },
     '打字即跨分区搜索，首条自动选中，结果不能拖出');
-  need('clear', { names: ['Page', 'Good'] }, '清空搜索词回到分区视图');
-  need('keys', { down: 0, up: 1, afterEsc: -1 }, '方向键选择与循环，Esc 取消选中');
-  need('none', { msg: '没有名字包含「zzz」的软件 · Esc 退出搜索', cleaned: '|2' },
+  need('clear', { names: ['Page', 'Good', '来自桌面'] }, '清空搜索词回到分区视图');
+  need('keys', { down: 0, up: 2, afterEsc: -1 }, '方向键选择与循环，Esc 取消选中');
+  need('none', { msg: '没有名字包含「zzz」的软件 · Esc 退出搜索', cleaned: '|3' },
     '没有结果时说清楚，Esc 清空搜索');
   need('ime', { value: 'g', hits: ['Good', 'Page'] }, '不在输入框里直接打字就开始搜索');
+  need('allBack', { ok: true, added: 1, existed: 0, fail: 0, skipped: 2 },
+    '全部放回桌面：只还"从桌面收来"的那份，其余跳过');
+  it('全部放回之后，桌面上真的多回了那份快捷方式', () => {
+    assert.ok(second.after.desktop.includes('来自桌面.url'), `桌面内容是：${JSON.stringify(second.after.desktop)}`);
+  });
 });

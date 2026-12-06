@@ -335,6 +335,23 @@ function onGroupToDesktop(e, groupId) {
   return { ok: true, added, existed, fail, skipped };
 }
 
+/**
+ * 全部分区的"全部放回桌面"。
+ * 与分区级那一步的判据完全一致：只还"从桌面收来、副本还在收纳盒里"的；
+ * 分区里的条目全部保留，桌面上重新出现图标。
+ */
+function onAllToDesktop() {
+  let added = 0, existed = 0, fail = 0, skipped = 0;
+  store.get().groups.forEach((g) => g.apps.forEach((a) => {
+    if (!adopt.isShortcut(a.path) || !adopt.isAdopted(a.path) || a.fromDesktop !== true) { skipped++; return; }
+    const r = adopt.restoreToDesktop(a);
+    if (!r.ok) fail++;
+    else if (r.existed) existed++;
+    else added++;
+  }));
+  return { ok: true, added, existed, fail, skipped };
+}
+
 /** 右键「放回桌面」：把副本按原名复制回桌面（条目保留，桌面和分区同时可用） */
 function onAppToDesktop(e, { groupId, path: p }) {
   const g = store.findGroup(groupId);
@@ -435,6 +452,7 @@ async function onLaunch(e, p) {
 }
 
 module.exports = {
+  onAllToDesktop,
   collectApps,
   adoptionWarn,
   maybeCleanDesktop,
