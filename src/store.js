@@ -34,8 +34,9 @@ const DEFAULTS = () => ({
   sandboxDisabled: false
 });
 
-function init() {
-  file = path.join(app.getPath('userData'), 'config.json');
+// userDataDir 只有测试会传（普通 node 下拿不到 Electron 的 app）；正常运行时用 app 的路径
+function init(userDataDir) {
+  file = path.join(userDataDir || app.getPath('userData'), 'config.json');
   brokenBackup = '';
   try {
     data = JSON.parse(fs.readFileSync(file, 'utf8'));

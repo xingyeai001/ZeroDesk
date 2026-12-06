@@ -271,5 +271,5 @@ function restoreToDesktop(app, desktopDir) {
 
 module.exports = {
   init, getAdoptDir, status, adopt, isShortcut, isAdopted, isDegraded, cleanableSources,
-  isOnDesktop, restoreToDesktop
+  sameContent, isOnDesktop, restoreToDesktop
 };
