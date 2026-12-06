@@ -1,0 +1,78 @@
+name: release
+
+# 推一个形如 v0.2.3 的 tag 就自动：跑单元测试 → 打安装包 → 挂到 Release。
+# 发版前把 package.json 的 version 改成同一个版本号（会做一致性检查）。
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 单元测试
+        run: node test/run.js
+        env:
+          ZD_TEST_TIER: unit
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 版本一致性检查（tag 必须和 package.json 一致）
+        shell: pwsh
+        run: |
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ("v$v" -ne $env:GITHUB_REF_NAME) {
+            Write-Error "tag $env:GITHUB_REF_NAME 与 package.json 的 v$v 不一致"
+            exit 1
+          }
+
+      - name: 打包安装包
+        run: npm run dist:setup
+        env:
+          # nsis / 7zip 等打包工具从镜像下，避免卡在境外连接上（electron 本体 npm ci 时已下好）
+          ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
+
+      - name: 计算校验和
+        shell: pwsh
+        run: |
+          $lines = Get-ChildItem dist/*.exe | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          }
+          $lines | Set-Content dist/SHA256SUMS.txt -Encoding ascii
+          Get-Content dist/SHA256SUMS.txt
+
+      - name: 发布到 GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $files = @(Get-ChildItem dist/*.exe | ForEach-Object { $_.FullName })
+          $files += (Resolve-Path dist/SHA256SUMS.txt).Path
+          gh release create $env:GITHUB_REF_NAME $files --title "Zero Desk $env:GITHUB_REF_NAME" --generate-notes

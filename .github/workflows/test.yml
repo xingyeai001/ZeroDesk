@@ -1,0 +1,31 @@
+name: test
+
+# 平时每次推 main / 提 PR 都跑一遍单元测试。
+# Electron 集成测试要起带界面的进程，这里不跑（本地 npm test 会跑全套）。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 单元测试
+        run: node test/run.js
+        env:
+          ZD_TEST_TIER: unit

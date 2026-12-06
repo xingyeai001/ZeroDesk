@@ -87,6 +87,15 @@ npm run dist:setup   # 安装包 → dist/ZeroDesk-Setup-<version>.exe
 
 图标取自 `build/icon.ico`（9 档 PNG-in-ICO）。
 
+## 发版
+
+1. 把 `package.json` 的 `version` 改成新版本号
+2. 推一个同名 tag，比如 `git tag v0.2.3 && git push origin v0.2.3`
+
+GitHub Actions 会自动跑单元测试、在 Windows 上打安装包、算好 SHA256 并挂到 Release 上
+（`.github/workflows/release.yml`）。tag 与 `package.json` 的版本不一致会直接失败。
+平时推 main / 提 PR 也会跑单元测试（`.github/workflows/test.yml`）。
+
 ## 目录
 
 ```

@@ -14,7 +14,10 @@ const filesIn = (dir, suffix) => (fs.existsSync(dir)
   : []);
 
 const unit = filesIn(path.join(__dirname, 'unit'), '.test.js');
-const electron = filesIn(path.join(__dirname, 'electron'), '.test.js');
+// CI 里只跑单元测试：Electron 集成测试要起带界面的进程，在无桌面的构建环境里不可靠
+const electron = process.env.ZD_TEST_TIER === 'unit'
+  ? []
+  : filesIn(path.join(__dirname, 'electron'), '.test.js');
 if (!unit.length) {
   console.error('test/unit/ 下没有测试文件');
   process.exit(1);
