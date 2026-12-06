@@ -84,8 +84,15 @@ function findGroup(id) {
   return data.groups.find((g) => g.id === id) || null;
 }
 
+let seq = 0;
+/**
+ * 分区 id。带一个进程内自增序号：同一毫秒里连续建分区时，只靠 4 位随机码有约
+ * 1/160 万的撞车概率（CI 上就撞过一次，测试因此偶发失败），不值得赌。
+ */
 function newId() {
-  return 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  seq = (seq + 1) % 1679616;      // 36^4，序号在进程内回绕也不会和随机段冲突
+  return 'g' + Date.now().toString(36) + seq.toString(36).padStart(4, '0')
+    + Math.random().toString(36).slice(2, 6);
 }
 
 module.exports = { init, save, get, findGroup, newId, DEFAULTS, getBrokenBackup };

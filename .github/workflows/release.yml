@@ -53,7 +53,9 @@ jobs:
           }
 
       - name: 打包安装包
-        run: npm run dist:setup
+        # --publish never：明确关掉 electron-builder "检测到 tag 就自动发布" 的行为。
+        # 它那一步要 GH_TOKEN，而且会把职责和下面的 gh release 打架；发布统一交给最后一步。
+        run: npm run dist:setup -- --publish never
         env:
           # nsis / 7zip 等打包工具从镜像下，避免卡在境外连接上（electron 本体 npm ci 时已下好）
           ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
