@@ -568,3 +568,35 @@ body.mat .wb svg { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.65)); }
 .tabs { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { height: 0; }
 .tab { flex: 0 0 auto; }
+
+/* ---------- 搜索框 ---------- */
+/* 标题栏默认整条可拖动窗口，搜索框要点要输入，所以标成 no-drag。 */
+.searchbox {
+  flex: 0 1 220px; min-width: 90px; height: 30px;
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 8px;
+  border-radius: 8px; border: 1px solid transparent;
+  background: var(--panel);
+  -webkit-app-region: no-drag;
+}
+.searchbox:focus-within { border-color: rgba(124, 108, 255, 0.55); }
+.searchbox input {
+  flex: 1; min-width: 0; height: 100%;
+  border: 0; outline: 0; background: transparent;
+  color: inherit; font-size: 12.5px; font-family: inherit;
+}
+.searchbox input::placeholder { color: var(--dim); }
+.s-ico { flex: 0 0 auto; color: var(--dim); }
+.s-clear {
+  border: 0; background: transparent; color: var(--dim);
+  font-size: 11px; cursor: pointer; padding: 0 2px;
+}
+.s-clear:hover { color: #fff; }
+
+/* 搜索结果里标明每一条属于哪个分区 */
+.app-group {
+  max-width: 100%;
+  font-size: 10.5px; line-height: 1.2; color: var(--dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+:root[data-theme="light"] .app-group { color: #6a6a80; }

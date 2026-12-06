@@ -15,7 +15,7 @@ const path = require('path');
 const electronExe = require('electron');
 const repoRoot = path.join(__dirname, '..', '..');
 
-function runOnce() {
+function runOnce(seed) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zd-ipc-'));
   const ud = path.join(root, 'ud');
   const desktop = path.join(root, 'desktop');
@@ -33,10 +33,12 @@ function runOnce() {
   const bad = path.join(desktop, 'Bad.lnk');
   fs.mkdirSync(bad);
 
-  fs.writeFileSync(path.join(ud, 'config.json'), JSON.stringify({ cleanDesktopOnAdd: false }));
+  // 预置数据：不传就按"刚装好"的状态启动，走一遍增删改；传了就按预置配置启动，只做只读检查
+  const seeded = seed ? seed({ root, ud, desktop, good, page, bad }) : null;
+  fs.writeFileSync(path.join(ud, 'config.json'), JSON.stringify(seeded ? seeded.config : { cleanDesktopOnAdd: false }));
 
   // 界面里跑的脚本：一步步调用接口，把每一步的结果收进一个对象
-  const script = `
+  const script = seeded ? seeded.script : `
 (async () => {
   const R = {};
   const step = async (k, fn) => { try { R[k] = await fn(); } catch (e) { R[k] = { error: String((e && e.message) || e) }; } };
@@ -168,6 +170,66 @@ function runOnce() {
 
 const first = runOnce();
 
+// 第二轮：预置好数据再启动，验证搜索和键盘操作（它们读的是界面自己那份状态，
+// 所以必须让界面从一开始就带着数据）
+const second = runOnce(({ page, good }) => ({
+  config: {
+    inited: true,
+    groups: [{
+      id: 'g1',
+      name: '我的软件',
+      apps: [
+        { name: 'Page', path: page, orig: '', fromDesktop: false },
+        { name: 'Good', path: good, orig: '', fromDesktop: false }
+      ]
+    }]
+  },
+  script: `
+(async () => {
+  const R = {};
+  const step = async (k, fn) => { try { R[k] = await fn(); } catch (e) { R[k] = { error: String((e && e.message) || e) }; } };
+  const box = document.querySelector('#search');
+  const type = (v) => { box.value = v; box.dispatchEvent(new Event('input', { bubbles: true })); };
+  const names = () => [...document.querySelectorAll('#grid .app-item .app-name')].map((n) => n.textContent);
+  const selIdx = () => [...document.querySelectorAll('#grid .app-item')].findIndex((n) => n.classList.contains('selected'));
+
+  await step('groupView', () => ({ names: names(), head: !document.querySelector('#groupHead').classList.contains('hidden') }));
+  await step('hit', () => {
+    type('pag');
+    return {
+      hits: names(),
+      badge: document.querySelector('#grid .app-group').textContent,
+      sel: selIdx(),
+      headHidden: document.querySelector('#groupHead').classList.contains('hidden'),
+      draggable: document.querySelector('#grid .app-item').draggable
+    };
+  });
+  await step('clear', () => { type(''); return { names: names() }; });
+  await step('keys', () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    const down = selIdx();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    const up = selIdx();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return { down, up, afterEsc: selIdx() };
+  });
+  await step('none', () => {
+    type('zzz');
+    const msg = document.querySelector('#statusText').textContent;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return { msg, cleaned: box.value + '|' + names().length };
+  });
+  await step('ime', () => {
+    // 直接打字（非输入框有焦点）应该把字送进搜索框并开始搜索
+    const e = new KeyboardEvent('keydown', { key: 'g', bubbles: true });
+    window.dispatchEvent(e);
+    return { value: box.value, hits: names() };
+  });
+  return JSON.stringify(R);
+})()
+`
+}));
+
 describe('IPC 全链路（隔离启动整个应用）', { skip: process.platform !== 'win32' }, () => {
   const S = first.steps || {};
   const val = (k) => S[k];
@@ -217,4 +279,24 @@ describe('IPC 全链路（隔离启动整个应用）', { skip: process.platform
     assert.deepEqual(first.after.desktop, ['Bad.lnk', 'Good.lnk', 'Zero Desk.lnk', 'page.url']);
     assert.equal(first.after.groups, 1);
   });
+});
+
+describe('搜索与键盘操作（预置数据后启动）', { skip: process.platform !== 'win32' }, () => {
+  const S = second.steps || {};
+  const need = (k, want, what) => {
+    it(what || k, () => {
+      assert.ok(second.steps, `没有拿到界面脚本的结果。\n${second.detail}`);
+      assert.ok(!S[k] || !S[k].error, `这一步抛错了：${S[k] && S[k].error}`);
+      assert.deepEqual(S[k], want);
+    });
+  };
+
+  need('groupView', { names: ['Page', 'Good'], head: true }, '启动后显示当前分区的软件');
+  need('hit', { hits: ['Page'], badge: '我的软件', sel: 0, headHidden: true, draggable: false },
+    '打字即跨分区搜索，首条自动选中，结果不能拖出');
+  need('clear', { names: ['Page', 'Good'] }, '清空搜索词回到分区视图');
+  need('keys', { down: 0, up: 1, afterEsc: -1 }, '方向键选择与循环，Esc 取消选中');
+  need('none', { msg: '没有名字包含「zzz」的软件 · Esc 退出搜索', cleaned: '|2' },
+    '没有结果时说清楚，Esc 清空搜索');
+  need('ime', { value: 'g', hits: ['Good', 'Page'] }, '不在输入框里直接打字就开始搜索');
 });

@@ -5,6 +5,8 @@ let S = { groups: [], currentGroupId: null, settings: { theme: 'system', materia
 let dragFrom = -1;        // 正在拖的软件序号（松手后用来排序）
 let nativeDragActive = false;  // 原生拖拽进行中：期间要把"拖入文件"的逻辑全部让开
 let modalOpen = false;
+let search = { text: '' };   // 搜索词；非空时网格显示跨全部分区的匹配结果
+let sel = -1;                // 当前选中的条目在"正在显示的列表"里的序号
 
 /* ---------------- 启动 ---------------- */
 (async function init() {
@@ -65,6 +67,8 @@ let modalOpen = false;
   });
 
   await refresh();
+
+  wireSearch();
 
   $('#btnMin').onclick = () => window.api.minimize();
   $('#btnMax').onclick = () => window.api.toggleMaximize();
@@ -152,10 +156,129 @@ function applyTheme() {
   document.body.dataset.iconsize = S.settings.iconSize || 'm';
 }
 
+/* ---------------- 搜索与键盘操作 ---------------- */
+// 启动器要赢过"桌面新建一个文件夹"，靠的是找得快、点得少：
+// 直接打字就跨全部分区搜索，方向键选择，回车启动。
+
+const isSearching = () => search.text !== '';
+
+/** 跨全部分区查找：名字以搜索词开头的排前面，其余按分区顺序 */
+function searchHits(q) {
+  const starts = [];
+  const contains = [];
+  S.groups.forEach((g) => g.apps.forEach((a) => {
+    const n = String(a.name || '').toLowerCase();
+    if (n.startsWith(q)) starts.push({ g, a });
+    else if (n.includes(q)) contains.push({ g, a });
+  }));
+  return starts.concat(contains);
+}
+
+/** 此刻网格里的条目：搜索时是匹配结果，平时是当前分区 */
+function shownItems() {
+  if (isSearching()) return searchHits(search.text);
+  const g = group();
+  return g ? g.apps.map((a) => ({ g, a })) : [];
+}
+
+/** 把选中项画出来，并保证它在可视区域内 */
+function paintSel() {
+  const items = document.querySelectorAll('#grid .app-item');
+  items.forEach((el) => el.classList.toggle('selected', Number(el.dataset.idx) === sel));
+  if (sel >= 0 && items[sel]) items[sel].scrollIntoView({ block: 'nearest' });
+}
+
+function runSearch(text) {
+  search.text = String(text || '').trim().toLowerCase();
+  $('#btnClearSearch').classList.toggle('hidden', !isSearching());
+  sel = isSearching() && searchHits(search.text).length ? 0 : -1;
+  render();
+}
+
+function clearSearch() {
+  if (!isSearching() && !$('#search').value) return;
+  $('#search').value = '';
+  search.text = '';
+  $('#btnClearSearch').classList.add('hidden');
+  sel = -1;
+  $('#search').blur();
+  render();
+}
+
+function wireSearch() {
+  const box = $('#search');
+  box.addEventListener('input', () => runSearch(box.value));
+  $('#btnClearSearch').onclick = clearSearch;
+
+  window.addEventListener('keydown', (e) => {
+    if (modalOpen) return;                       // 弹窗有自己的键盘处理
+    const inSearch = document.activeElement === box;
+
+    // Ctrl+F / Ctrl+K：把焦点交给搜索框
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F' || e.key === 'k' || e.key === 'K')) {
+      e.preventDefault();
+      box.focus();
+      box.select();
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      if (inSearch || isSearching()) { e.preventDefault(); clearSearch(); }
+      else { sel = -1; paintSel(); }
+      return;
+    }
+
+    const items = shownItems();
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!items.length) return;
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      sel = sel < 0 ? (step > 0 ? 0 : items.length - 1)
+        : (sel + step + items.length) % items.length;
+      paintSel();
+      return;
+    }
+    if (e.key === 'Enter' && sel >= 0 && items[sel]) {
+      e.preventDefault();
+      launchEntry(items[sel].g, items[sel].a);
+      return;
+    }
+
+    // 不在输入框里时直接打字，就开始搜索。输入法组字中的按键不在这里接管，
+    // 中文搜索请先点一下搜索框（或按 Ctrl+F）。
+    if (!inSearch && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+      e.preventDefault();
+      box.value = e.key;
+      box.focus();
+      runSearch(e.key);
+    }
+  });
+}
+
 /* ---------------- 渲染 ---------------- */
 function render() {
   renderTabs();
-  renderGroup();
+  if (isSearching()) renderSearch();
+  else renderGroup();
+}
+
+/** 搜索时网格显示跨分区的匹配结果；分区头和空状态提示都让位 */
+function renderSearch() {
+  const hits = searchHits(search.text);
+  if (sel >= hits.length) sel = -1;
+
+  $('#groupHead').classList.add('hidden');
+  $('#empty').classList.add('hidden');
+  $('#noGroup').classList.add('hidden');
+
+  const grid = $('#grid');
+  grid.innerHTML = '';
+  grid.onclick = () => { sel = -1; paintSel(); };
+  hits.forEach((hit, i) => grid.appendChild(appItem(hit.g, hit.a, i, { group: hit.g.name, noDrag: true })));
+  paintSel();
+  $('#statusText').textContent = hits.length
+    ? `找到 ${hits.length} 个 · ↑↓ 选择，回车启动，Esc 退出搜索`
+    : `没有名字包含「${search.text}」的软件 · Esc 退出搜索`;
 }
 
 function renderTabs() {
@@ -173,7 +296,7 @@ function renderTabs() {
     const t = document.createElement('span');
     t.textContent = g.name;
     b.appendChild(t);
-    b.onclick = () => { S.currentGroupId = g.id; window.api.switchGroup(g.id); render(); };
+    b.onclick = () => { sel = -1; S.currentGroupId = g.id; window.api.switchGroup(g.id); render(); };
     b.oncontextmenu = (e) => {
       e.preventDefault();
       showMenu(e.clientX, e.clientY, [
@@ -223,7 +346,7 @@ function renderGroup() {
   grid.innerHTML = '';
   // 点空白处取消选中（点到软件项时会被 item 自己的 onclick 先处理，这里只兜底清掉）
   grid.onclick = (e) => {
-    if (e.target === grid) document.querySelectorAll('.app-item.selected').forEach((x) => x.classList.remove('selected'));
+    if (e.target === grid) { sel = -1; paintSel(); }
   };
   if (!hasGroup) {
     $('#statusText').textContent = '还没有分区，点左上角 ＋ 新建一个';
@@ -246,17 +369,35 @@ function renderGroup() {
   $('#gMeta').textContent = meta;
 
   g.apps.forEach((a, i) => grid.appendChild(appItem(g, a, i)));
+  if (sel >= g.apps.length) sel = -1;
+  paintSel();
 
   $('#statusText').textContent = g.apps.length
-    ? '左键启动 · 右键更多 · 拖动排序，拖出窗口就放到你松手的位置'
+    ? '双击启动 · 右键更多 · ↑↓ 选择、回车启动 · 直接打字跨分区搜索'
     : '把桌面上的 exe / 快捷方式拖进来，或点右上角「添加软件」';
 }
 
-function appItem(g, a, idx) {
+/** 启动一个条目；文件已经不在了就给"要不要移除"的提示 */
+async function launchEntry(g, a) {
+  // a.exists 只是打开窗口那一刻的快照，软件可能刚刚被卸载。
+  // 所以启动失败之后还要按主进程回的 missing 再判一次，不能只信这个字段。
+  if (!a.exists) { missingNotice(g, a); return; }
+  const r = await window.api.launch(a.path);
+  if (r.ok) return;
+  if (r.missing) { missingNotice(g, a); return; }
+  toast(r.msg || '启动失败');
+}
+
+/**
+ * @param {object} [opts]
+ * @param {string} [opts.group] 在格子下方标出它属于哪个分区（搜索结果用）
+ * @param {boolean} [opts.noDrag] 不允许从这个格子拖出（搜索结果里的排序没有意义）
+ */
+function appItem(g, a, idx, opts) {
   const el = document.createElement('div');
   el.className = 'app-item' + (a.exists ? '' : ' missing');
   el.title = a.exists ? `${a.name}\n${a.path}` : `${a.path}\n（文件已不存在）`;
-  el.draggable = true;
+  el.draggable = !(opts && opts.noDrag);
 
   const box = document.createElement('div');
   box.className = 'app-ico';
@@ -278,23 +419,20 @@ function appItem(g, a, idx) {
 
   el.appendChild(box);
   el.appendChild(nm);
+  if (opts && opts.group) {
+    const tag = document.createElement('div');
+    tag.className = 'app-group';
+    tag.textContent = opts.group;
+    el.appendChild(tag);
+  }
 
-  const openApp = async () => {
-    // a.exists 只是打开窗口那一刻的快照，软件可能刚刚被卸载。
-    // 所以启动失败之后还要按主进程回的 missing 再判一次，不能只信这个字段。
-    if (!a.exists) { missingNotice(g, a); return; }
-    const r = await window.api.launch(a.path);
-    if (r.ok) return;
-    if (r.missing) { missingNotice(g, a); return; }
-    toast(r.msg || '启动失败');
-  };
+  const openApp = () => launchEntry(g, a);
 
-  // 单击 = 选中（高亮确认）；双击 = 启动
+  // 单击 = 选中（高亮确认）；双击 = 启动。再点一次已选中的会取消选中。
   el.onclick = () => {
     if (dragFrom >= 0) return;
-    const was = el.classList.contains('selected');
-    document.querySelectorAll('.app-item.selected').forEach((x) => x.classList.remove('selected'));
-    if (!was) el.classList.add('selected');
+    sel = el.classList.contains('selected') ? -1 : Number(el.dataset.idx);
+    paintSel();
   };
   el.ondblclick = openApp;
 
