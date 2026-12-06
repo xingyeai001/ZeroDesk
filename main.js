@@ -22,6 +22,10 @@ const launch = require('./src/launch');
   // 两种形态：--write-lnk <参数...>（简单场景）
   //           --write-lnk-json <file>（参数走 JSON 文件——explorer.exe/shell: 这类
   //           内容出现在命令行上会被外部安全策略按 LOLBin 特征拦杀，实测 exit 127）
+  //
+  // 仅开发态可用，和 WIDGET_* 钩子同一道门：打包版要是也认这两个参数，
+  // 任何本地进程都能拿 "Zero Desk.exe --write-lnk ..." 当快捷方式生成器使。
+  if (app.isPackaged) return;
   const j = process.argv.indexOf('--write-lnk-json');
   if (j >= 0) {
     const file = process.argv[j + 1];
@@ -42,7 +46,9 @@ const launch = require('./src/launch');
   if (i < 0) return;
   const [out, target, args, iconPath, cwd] = process.argv.slice(i + 1, i + 6);
   try {
-    const ok = shell.writeShortcutLink(out, 'replace', {
+    // 'replace' 在文件不存在时返回 false（shortcuts.write 同款坑）：新建必须用 'create'
+    const op = fs.existsSync(out) ? 'replace' : 'create';
+    const ok = shell.writeShortcutLink(out, op, {
       target, args: args || '', cwd: cwd || '',
       icon: iconPath && iconPath !== '-' ? iconPath : target,
       iconIndex: 0
